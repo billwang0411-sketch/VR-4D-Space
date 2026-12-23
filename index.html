@@ -1,0 +1,320 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>四维空间 VR</title>
+<meta name="claude:search" content="四维空间模拟器（4D space / tesseract VR, WebXR）。查看六种四维正多胞体和 Hopf 纤维的三维投影与切片，做六个平面的四维旋转，并从第四维把球从密封盒子里取出来。深紫背景，珊瑚色到青色表示 w 坐标。可用于 Quest 头显或普通浏览器。">
+<style>
+:root{color-scheme:dark;--bg:#1c1024;--panel:#2a1a35;--ink:#f6ecdf;--dim:#bfaec6;--line:#4a3358;--minus:#ff6f52;--plus:#35c9b6;--hot:#ffdc5e}
+*{box-sizing:border-box;min-width:0}
+html,body{height:100%}
+body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.55 "PingFang SC","Microsoft YaHei","Noto Sans SC",system-ui,sans-serif;overflow-x:clip}
+button{font:inherit;color:inherit}
+@media (prefers-reduced-motion:reduce){*,*::before,*::after{animation:none!important;transition:none!important}}
+</style>
+</head>
+<body>
+<style>
+main{display:grid;grid-template-columns:minmax(0,1fr) 360px;height:100vh;height:100dvh}
+#view{position:relative;overflow:hidden}
+#view canvas{display:block;position:absolute;inset:0;touch-action:none;cursor:grab}
+#cap{position:absolute;left:20px;right:20px;bottom:16px;margin:0;max-width:44em;pointer-events:none;color:var(--ink);text-shadow:0 1px 6px var(--bg)}
+#cap b{display:block;font-size:20px}
+aside{background:var(--panel);padding:20px;overflow-y:auto;display:flex;flex-direction:column;gap:18px}
+h1{margin:0;font-size:32px;line-height:1.05;font-weight:800}
+h2{margin:0 0 6px;font-size:14px;font-weight:600;color:var(--dim)}
+.row{display:grid;gap:6px;grid-template-columns:repeat(3,minmax(0,1fr))}
+.two{grid-template-columns:repeat(2,minmax(0,1fr))}
+.row button,#vr{min-height:44px;border:1px solid var(--line);border-radius:6px;background:transparent;cursor:pointer;padding:4px 6px}
+.row button:hover{border-color:var(--dim)}
+.row button[aria-pressed=true]{background:var(--ink);color:var(--bg);border-color:var(--ink);font-weight:700}
+.row button:disabled{opacity:.35;cursor:default}
+:focus-visible{outline:3px solid var(--hot);outline-offset:2px}
+#vr{width:100%;background:var(--hot);color:#2a1a10;border:0;font-weight:700;font-size:17px}
+#vr:disabled{background:var(--line);color:var(--dim);font-weight:400;font-size:14px;cursor:default}
+input[type=range]{width:100%;height:44px;margin:0;accent-color:var(--hot)}
+.w{display:flex;justify-content:space-between;font-size:14px}.w :first-child{color:var(--minus)}.w :last-child{color:var(--plus)}
+aside p{margin:0;font-size:14px;color:var(--dim)}
+@media(max-width:820px){main{grid-template-columns:minmax(0,1fr);height:auto}#view{height:58vh;position:sticky;top:0}aside{position:relative;overflow:visible}#cap{font-size:14px;bottom:8px;left:14px;right:14px}#cap b{font-size:17px}}
+</style>
+<main>
+<section id="view" aria-label="四维物体视图"><p id="cap"><b>正在加载…</b></p></section>
+<aside>
+<h1>四维空间</h1>
+<button id="vr" disabled>正在检测 VR…</button>
+<div><h2>观察方式</h2><div class="row" id="modes"></div></div>
+<div id="shapeBox"><h2>四维物体</h2><div class="row" id="shapes"></div></div>
+<div><h2><label for="w">你在第四维上的位置 w = <output id="wv">0.00</output></label></h2>
+<input type="range" id="w" min="-1.1" max="1.1" step="0.01" value="0"><div class="w"><span>−w</span><span>+w</span></div></div>
+<div id="rotBox"><h2>自动旋转平面（含 W 的是四维特有的）</h2><div class="row" id="planes"></div></div>
+<div><h2>工具</h2><div class="row two" id="tools"></div></div>
+<p id="help">拖动：转视角。按住 Shift 拖动，或打开“拖动转四维”：做四维旋转。滚轮：缩放。</p>
+<p>Quest 手柄：扳机按住移动 = 四维旋转；侧握 = 抓取移动，双手侧握 = 缩放；右摇杆上下 = 沿 w 移动；A/X 换观察方式，B/Y 换物体。</p>
+</aside>
+</main>
+<script type="importmap">{"imports":{"three":"https://cdn.jsdelivr.net/npm/three@0.170.0/build/three.module.js"}}</script>
+<script type="module">
+import * as T from 'three';
+const $=i=>document.getElementById(i);
+
+/* ---------- 四维几何 ---------- */
+const dot=(a,b)=>a[0]*b[0]+a[1]*b[1]+a[2]*b[2]+a[3]*b[3];
+const unit=a=>{const l=Math.hypot(...a);return a.map(x=>x/l)};
+const signs=n=>Array.from({length:1<<n},(_,k)=>Array.from({length:n},(_,i)=>k>>i&1?-1:1));
+const axes=[0,1,2,3].flatMap(i=>[1,-1].map(s=>[0,1,2,3].map(j=>j===i?s:0)));
+const half=signs(4).map(s=>s.map(x=>x/2));
+const PHI=(1+Math.sqrt(5))/2;
+function evenPerms(){const o=[];for(let a=0;a<4;a++)for(let b=0;b<4;b++)for(let c=0;c<4;c++)for(let d=0;d<4;d++){
+  const p=[a,b,c,d];if(new Set(p).size<4)continue;let inv=0;for(let i=0;i<4;i++)for(let j=i+1;j<4;j++)if(p[i]>p[j])inv++;if(inv%2===0)o.push(p)}return o}
+function edgesOf(V){let m=-2;for(let i=1;i<V.length;i++)m=Math.max(m,dot(V[0],V[i]));
+  const E=[];for(let i=0;i<V.length;i++)for(let j=i+1;j<V.length;j++)if(dot(V[i],V[j])>m-1e-6)E.push([i,j]);return E}
+/* N 是各胞的外法向；胞 = 在该方向上最远的那些顶点 */
+function polytope(V,N){V=V.map(unit);N=N.map(unit);const E=edgesOf(V);
+  const cells=N.map(n=>{const d=V.map(v=>dot(v,n)),m=Math.max(...d),inC=d.map(x=>x>m-1e-6);
+    return {n,edges:E.flatMap((e,k)=>inC[e[0]]&&inC[e[1]]?[k]:[])}});
+  return {V,E,cells}}
+function v600(){const v=[...axes,...half];for(const p of evenPerms())for(const s of signs(3)){
+  const q=[PHI/2*s[0],.5*s[1],.5/PHI*s[2],0];v.push(p.map(i=>q[i]))}return v}
+function tetraCentres(V){const E=edgesOf(V),A=V.map(()=>new Set());E.forEach(([a,b])=>{A[a].add(b);A[b].add(a)});
+  const out=[];for(const [a,b] of E)for(const c of A[a])if(c>b&&A[b].has(c))for(const d of A[a])if(d>c&&A[b].has(d)&&A[c].has(d))
+    out.push(unit([0,1,2,3].map(i=>V[a][i]+V[b][i]+V[c][i]+V[d][i])));return out}
+let memo600;const c600=()=>memo600??=tetraCentres(v600());
+const s5=Math.sqrt(5),v5=[[1,1,1,-1/s5],[1,-1,-1,-1/s5],[-1,1,-1,-1/s5],[-1,-1,1,-1/s5],[0,0,0,4/s5]];
+const v24=[];for(let i=0;i<4;i++)for(let j=i+1;j<4;j++)for(const s of signs(2)){const v=[0,0,0,0];v[i]=s[0];v[j]=s[1];v24.push(v)}
+function hopf(){const segs=[],rings=[.25,.5,.75],hues=[.03,.13,.47];
+  rings.forEach((t,r)=>{const eta=t*Math.PI/2,n=22;for(let k=0;k<n;k++){const a=k/n*2*Math.PI,c=new T.Color().setHSL(hues[r]+.07*Math.sin(a),.8,.62,T.LinearSRGBColorSpace);
+    const P=i=>{const x=i/56*2*Math.PI;return[Math.cos(x+a)*Math.sin(eta),Math.sin(x+a)*Math.sin(eta),Math.cos(x)*Math.cos(eta),Math.sin(x)*Math.cos(eta)]};
+    for(let i=0;i<56;i++)segs.push([P(i),P(i+1),c])}});return {segs}}
+const SHAPES=[
+ {id:'5',name:'5-胞体',note:'四维的“四面体”，5 个四面体胞',d:2,rad:.017,make:()=>polytope(v5,v5.map(v=>v.map(x=>-x)))},
+ {id:'8',name:'超立方体',note:'8 个立方体胞，16 个顶点，32 条棱',d:2,rad:.017,make:()=>polytope(half,axes)},
+ {id:'16',name:'16-胞体',note:'四维的“八面体”，16 个四面体胞',d:2,rad:.016,make:()=>polytope(axes,half)},
+ {id:'24',name:'24-胞体',note:'24 个八面体胞，在三维里没有对应物',d:2,rad:.013,make:()=>polytope(v24,[...axes,...half])},
+ {id:'120',name:'120-胞体',note:'四维的“十二面体”，120 个十二面体胞',d:1.6,rad:.0055,make:()=>polytope(c600(),v600())},
+ {id:'600',name:'600-胞体',note:'四维的“二十面体”，600 个四面体胞',d:1.6,rad:.006,make:()=>polytope(v600(),c600())},
+ {id:'hopf',name:'Hopf 纤维',note:'三维球面 S³ 被两两相扣的圆填满',d:1.6,rad:.008,make:hopf}];
+const PL={XY:[0,1],XZ:[0,2],YZ:[1,2],XW:[0,3],YW:[1,3],ZW:[2,3]};
+const MODES=[['proj','投影'],['slice','切片'],['room','密室取球']];
+
+/* ---------- 状态 ---------- */
+const calm=matchMedia('(prefers-reduced-motion:reduce)').matches;
+const S={mode:'proj',shape:1,W:0,spin:new Set(calm?[]:['XW','YZ']),hl:false,ghost:true,sweep:false,drag4:false,pass:true};
+let R=[1,0,0,0, 0,1,0,0, 0,0,1,0, 0,0,0,1],geo=null,faces=0,sweepDir=1;
+const clampW=x=>Math.max(-1.1,Math.min(1.1,x));
+function rot(i,j,a){const c=Math.cos(a),s=Math.sin(a);for(let k=0;k<4;k++){const x=R[i*4+k],y=R[j*4+k];R[i*4+k]=c*x-s*y;R[j*4+k]=s*x+c*y}}
+function ortho(first){ /* 从 w 行起做 Gram-Schmidt，消除累计误差；也用来把某方向对准 w 轴 */
+  const rows=first?[first]:[R.slice(12)];const cand=first?[[1,0,0,0],[0,1,0,0],[0,0,1,0],[0,0,0,1]]:[R.slice(0,4),R.slice(4,8),R.slice(8,12)];
+  rows[0]=unit(rows[0]);for(const c of cand){if(rows.length>3)break;let v=[...c];for(const r of rows){const d=dot(v,r);v=v.map((x,i)=>x-d*r[i])}
+    if(Math.hypot(...v)>1e-3)rows.push(unit(v))}
+  R=[...rows[1],...rows[2],...rows[3],...rows[0]]}
+
+/* ---------- 场景 ---------- */
+const view=$('view'),renderer=new T.WebGLRenderer({antialias:true,alpha:true});
+renderer.setPixelRatio(Math.min(devicePixelRatio,2));renderer.xr.enabled=true;renderer.xr.setReferenceSpaceType('local-floor');
+view.prepend(renderer.domElement);
+const scene=new T.Scene(),cam=new T.PerspectiveCamera(45,1,.02,60),HOME=new T.Vector3(0,1.3,-.95);
+const stage=new T.Group();stage.position.copy(HOME);stage.scale.setScalar(.36);scene.add(stage);
+const sky=new T.Mesh(new T.SphereGeometry(30,32,16),new T.ShaderMaterial({side:T.BackSide,depthWrite:false,
+  vertexShader:'varying vec3 p;void main(){p=position;gl_Position=projectionMatrix*modelViewMatrix*vec4(position,1.);}',
+  fragmentShader:'varying vec3 p;void main(){float h=normalize(p).y*.5+.5;gl_FragColor=vec4(mix(vec3(.075,.04,.10),vec3(.17,.09,.21),smoothstep(.15,.75,h)),1.);}'}));
+sky.renderOrder=-10;scene.add(sky);
+{const g=new T.BufferGeometry(),p=[];for(let i=0;i<500;i++){const v=new T.Vector3().randomDirection().multiplyScalar(5+20*Math.random());p.push(v.x,v.y,v.z)}
+ g.setAttribute('position',new T.Float32BufferAttribute(p,3));sky.add(new T.Points(g,new T.PointsMaterial({color:0x8d74a0,size:.05})))}
+
+const FRAG=`varying vec3 vN;varying vec3 vC;uniform float uA;void main(){vec3 n=normalize(vN);
+ float l=.5+.5*max(dot(n,normalize(vec3(.25,.7,.65))),0.);gl_FragColor=vec4(vC*l,uA);}`;
+const HEAD=`uniform mat4 uR;uniform float uD,uW,uP,uRad;varying vec3 vN;varying vec3 vC;
+ vec3 pr(vec4 q){return uP>.5?q.xyz*uD/(uD-q.w-uW*.25):q.xyz;}
+ vec3 wc(float w){w=clamp(w*1.3,-1.,1.);vec3 m=vec3(.96,.92,.87);return w<0.?mix(m,vec3(1.,.40,.28),-w):mix(m,vec3(.16,.80,.72),w);}`;
+const uni=()=>({uR:{value:new T.Matrix4()},uD:{value:2},uW:{value:0},uP:{value:1},uRad:{value:.015},uA:{value:1}});
+const TUBE=HEAD+`attribute vec4 aA,aB,aC;attribute float aH;uniform float uHl;void main(){
+ vec4 A=uR*aA,B=uR*aB;vec3 a=pr(A),b=pr(B),d=b-a;float L=length(d);d=L>1e-6?d/L:vec3(0.,1.,0.);
+ vec3 u=normalize(cross(d,abs(d.y)<.9?vec3(0.,1.,0.):vec3(1.,0.,0.))),v=cross(d,u);vec3 n=u*position.x+v*position.z;
+ float w=mix(A.w,B.w,position.y),h=aH*uHl;vC=mix(mix(wc(w),aC.rgb,aC.a),vec3(1.,.86,.30),h);
+ vN=normalize(normalMatrix*n);gl_Position=projectionMatrix*modelViewMatrix*vec4(mix(a,b,position.y)+n*uRad*(1.+h*.9),1.);}`;
+const BALL=HEAD+`attribute vec4 aA;void main(){vec4 A=uR*aA;vC=wc(A.w);vN=normalize(normalMatrix*position);
+ gl_Position=projectionMatrix*modelViewMatrix*vec4(pr(A)+position*uRad*1.9,1.);}`;
+const tubeMat=()=>new T.ShaderMaterial({uniforms:{...uni(),uHl:{value:0}},vertexShader:TUBE,fragmentShader:FRAG});
+function inst(base,n,names){const g=new T.InstancedBufferGeometry();g.index=base.index;g.attributes.position=base.attributes.position;
+  for(const [k,s] of names)g.setAttribute(k,new T.InstancedBufferAttribute(new Float32Array(n*s),s));g.instanceCount=n;return g}
+const cyl=new T.CylinderGeometry(1,1,1,6,1,true).translate(0,.5,0),ico=new T.SphereGeometry(1,10,8);
+const TA=[['aA',4],['aB',4],['aC',4],['aH',1]];
+const mesh=(g,m)=>{const o=new T.Mesh(g,m);o.frustumCulled=false;stage.add(o);return o};
+const wire=mesh(inst(cyl,1,TA),tubeMat()),dots=mesh(inst(ico,1,[['aA',4]]),new T.ShaderMaterial({uniforms:uni(),vertexShader:BALL,fragmentShader:FRAG}));
+/* 切片：每个胞与超平面 w=W 的交是一个多边形 */
+const MAXV=24000,sg=new T.BufferGeometry();
+for(const k of ['position','normal','color'])sg.setAttribute(k,new T.BufferAttribute(new Float32Array(MAXV*3),3).setUsage(T.DynamicDrawUsage));
+const LIT='varying vec3 vN;varying vec3 vC;void main(){vC=color;vN=normalize(normalMatrix*normal);gl_Position=projectionMatrix*modelViewMatrix*vec4(position,1.);}';
+const solid=mesh(sg,new T.ShaderMaterial({vertexColors:true,side:T.DoubleSide,uniforms:{uA:{value:1}},vertexShader:LIT,fragmentShader:FRAG}));
+const MAXL=9000,rim=mesh(inst(cyl,MAXL,TA),tubeMat());rim.material.uniforms.uP.value=0;
+for(let i=0;i<MAXL;i++)rim.geometry.attributes.aC.array.set([.11,.06,.14,1],i*4);
+
+function loadShape(){const s=SHAPES[S.shape];geo=s.data??=s.make();
+  const L=geo.segs??geo.E.map(([a,b])=>[geo.V[a],geo.V[b],null]);
+  wire.geometry.dispose();const g=wire.geometry=inst(cyl,L.length,TA),at=g.attributes;
+  L.forEach(([a,b,c],i)=>{at.aA.array.set(a,i*4);at.aB.array.set(b,i*4);if(c)at.aC.array.set([c.r,c.g,c.b,1],i*4)});
+  if(geo.cells){for(const k of geo.cells[0].edges)at.aH.array[k]=1;
+    geo.cells.forEach((c,i)=>{const n=c.n,k=new T.Color();
+      if(geo.cells.length<=24)k.setHSL(i*.618%1,.62,.62,T.LinearSRGBColorSpace);else k.setRGB(.62+.34*n[0],.55+.3*n[1]+.1*n[3],.6+.3*n[2]-.1*n[3],T.LinearSRGBColorSpace);c.col=k})}
+  dots.geometry.dispose();const V=geo.V??[[0,0,0,0]];dots.geometry=inst(ico,V.length,[['aA',4]]);V.forEach((v,i)=>dots.geometry.attributes.aA.array.set(v,i*4));
+  if(geo.segs&&S.mode==='slice')S.mode='proj'}
+
+function computeSlice(){const {V,E,cells}=geo,W=S.W+1.3e-5,X=V.map(v=>[dot(R.slice(0,4),v),dot(R.slice(4,8),v),dot(R.slice(8,12),v),dot(R.slice(12),v)-W]);
+  const cut=E.map(([a,b])=>{const p=X[a],q=X[b];if(p[3]*q[3]>=0)return null;const t=p[3]/(p[3]-q[3]);return[p[0]+t*(q[0]-p[0]),p[1]+t*(q[1]-p[1]),p[2]+t*(q[2]-p[2])]});
+  const P=sg.attributes.position.array,N=sg.attributes.normal.array,C=sg.attributes.color.array,A=rim.geometry.attributes.aA.array,B=rim.geometry.attributes.aB.array;let k=0,l=0;faces=0;
+  for(const c of cells){const pts=[];for(const e of c.edges)if(cut[e])pts.push(cut[e]);if(pts.length<3)continue;
+    let n=[0,4,8].map(r=>dot(R.slice(r,r+4),c.n));const nl=Math.hypot(...n);if(nl<1e-4)continue;n=n.map(x=>x/nl);faces++;
+    const m=[0,1,2].map(i=>pts.reduce((s,p)=>s+p[i],0)/pts.length);let u=pts[0].map((x,i)=>x-m[i]);const ul=Math.hypot(...u)||1;u=u.map(x=>x/ul);
+    const v=[n[1]*u[2]-n[2]*u[1],n[2]*u[0]-n[0]*u[2],n[0]*u[1]-n[1]*u[0]];
+    const ang=p=>{const d=p.map((x,i)=>x-m[i]);return Math.atan2(d[0]*v[0]+d[1]*v[1]+d[2]*v[2],d[0]*u[0]+d[1]*u[1]+d[2]*u[2])};
+    const o=pts.map(p=>[ang(p),p]).sort((a,b)=>a[0]-b[0]).map(x=>x[1]);
+    for(let i=0;i<o.length;i++){const p=o[i],q=o[(i+1)%o.length];
+      if(l<MAXL){A.set(p,l*4);B.set(q,l*4);l++}
+      if(i>0&&i<o.length-1&&k+3<=MAXV)for(const z of [o[0],p,q]){P.set(z,k*3);N.set(n,k*3);C[k*3]=c.col.r;C[k*3+1]=c.col.g;C[k*3+2]=c.col.b;k++}}}
+  sg.setDrawRange(0,k);for(const a of Object.values(sg.attributes))a.needsUpdate=true;
+  rim.geometry.instanceCount=l;rim.geometry.attributes.aA.needsUpdate=rim.geometry.attributes.aB.needsUpdate=true}
+
+/* ---------- 密室取球 ---------- */
+const BOX=.5,BR=.17,TH=.35,room=new T.Group();stage.add(room);
+const bw=new T.Mesh(inst(cyl,12,TA),tubeMat());bw.frustumCulled=false;room.add(bw);bw.material.transparent=true;bw.material.uniforms.uP.value=0;
+{let i=0;const c=signs(3);for(let a=0;a<8;a++)for(let b=a+1;b<8;b++)if(c[a].filter((x,j)=>x!==c[b][j]).length===1){
+  bw.geometry.attributes.aA.array.set([...c[a].map(x=>x*BOX),0],i*4);bw.geometry.attributes.aB.array.set([...c[b].map(x=>x*BOX),0],i*4);i++}}
+const glass=new T.Mesh(new T.BoxGeometry(1,1,1),new T.MeshBasicMaterial({color:0xf3e6d6,transparent:true,opacity:.13,depthWrite:false,side:T.DoubleSide}));room.add(glass);
+const ball=new T.Mesh(new T.SphereGeometry(1,32,20),new T.ShaderMaterial({uniforms:{uA:{value:1},uC:{value:new T.Color().setRGB(1,.86,.3,T.LinearSRGBColorSpace)}},
+  vertexShader:'uniform vec3 uC;varying vec3 vN;varying vec3 vC;void main(){vC=uC;vN=normalize(normalMatrix*normal);gl_Position=projectionMatrix*modelViewMatrix*vec4(position,1.);}',fragmentShader:FRAG}));room.add(ball);
+const B={p:new T.Vector3(),w:0,inside:true,held:false};
+function ballStep(){if(B.held)B.w=S.W;const p=B.p,m=()=>Math.max(Math.abs(p.x),Math.abs(p.y),Math.abs(p.z));
+  if(Math.abs(B.w)<TH){const a=BOX-BR,o=BOX+BR;
+    if(B.inside)p.clampScalar(-a,a);
+    else if(m()<o){const k=['x','y','z'].sort((i,j)=>Math.abs(p[j])-Math.abs(p[i]))[0];p[k]=(p[k]<0?-1:1)*o}
+  }else B.inside=m()<BOX;
+  const t=(S.W-B.w)/.25,r=Math.abs(t)<1?BR*Math.sqrt(1-t*t):0;ball.visible=r>.003;ball.scale.setScalar(Math.max(r,.003));ball.position.copy(p);
+  const here=Math.abs(S.W)<TH;glass.visible=here;bw.material.uniforms.uA.value=here?1:.13}
+
+/* ---------- 操作 ---------- */
+function act(id){const [k,v]=id.split(':');
+  if(k==='mode'){if(v==='slice'&&geo.segs){S.shape=1;loadShape()}S.mode=v;S.sweep=false;if(v==='room')S.W=0}
+  if(k==='shape'){S.shape=(+v+SHAPES.length)%SHAPES.length;if(S.mode==='room')S.mode='proj';loadShape()}
+  if(k==='spin')S.spin.has(v)?S.spin.delete(v):S.spin.add(v);
+  if(k==='cell'&&geo.cells){S.spin.clear();ortho(geo.cells[0].n)}
+  if(k==='vert'&&geo.V){S.spin.clear();ortho(geo.V[0])}
+  if(k==='tog')S[v]=!S[v];
+  if(k==='reset'){R=[1,0,0,0,0,1,0,0,0,0,1,0,0,0,0,1];S.W=0;S.spin.clear();S.sweep=false;stage.position.copy(HOME);stage.quaternion.identity();stage.scale.setScalar(.36);
+    B.p.set(0,0,0);B.w=0;B.inside=true;B.held=false}
+  if(k==='drop')B.held=false;
+  if(k==='exit')renderer.xr.getSession()?.end();
+  ui()}
+function caption(){const s=SHAPES[S.shape];
+  if(S.mode==='proj'&&geo.segs)return[s.name+' · 投影',s.note+'。每根线都是一个完整的圆，任意两个圆恰好互相套住一次；同色的圆铺在同一个环面上。'];
+  if(S.mode==='proj')return[s.name+' · 投影',s.note+'。四维物体的三维“影子”：青色更靠 +w，珊瑚色更靠 −w。含 W 的旋转会让它看起来内外翻转，实际上形状没有变形。'];
+  if(S.mode==='slice')return[s.name+' · 切片'+(faces?`（${faces} 个面）`:'（此处为空）'),'三维空间与它相交的那一块实体，每种颜色来自一个胞。沿 w 移动，就像平面生物看一个球穿过自己的世界。'];
+  const st=B.inside?'球在密封盒内。':'球已经在盒外，盒子从未打开。';
+  return['密室取球',st+(B.held?'球已抓住，会跟着你沿 w 移动。':'抓住球，')+(Math.abs(S.W)<TH?'把 w 推到 ±0.35 以外，盒壁就不在你所在的空间里了。':'现在没有盒壁阻挡，把球移到一侧，再把 w 调回 0。')]}
+const TOOLS=()=>S.mode==='room'?[['drop','松开球',0,!B.held||renderer.xr.isPresenting],['reset','复位',0]]:[['cell','胞对准 w 轴',0,!geo.cells],['vert','顶点对准 w 轴',0,!geo.V],['tog:sweep','自动扫过 w',S.sweep],
+  S.mode==='slice'?['tog:ghost','显示整体线框',S.ghost]:['tog:hl','高亮一个胞',S.hl,!geo.cells],['tog:drag4','拖动转四维',S.drag4],['reset','复位',0]];
+const btn=([id,t,on,dis])=>`<button data-a="${id}" aria-pressed="${!!on}"${dis?' disabled':''}>${t}</button>`;
+function ui(){const f=document.activeElement?.dataset?.a;
+  $('modes').innerHTML=MODES.map(([k,t])=>btn(['mode:'+k,t,S.mode===k])).join('');
+  $('shapes').innerHTML=SHAPES.map((s,i)=>btn(['shape:'+i,s.name,S.mode!=='room'&&S.shape===i])).join('');
+  $('planes').innerHTML=Object.keys(PL).map(k=>btn(['spin:'+k,k,S.spin.has(k)])).join('');
+  $('rotBox').hidden=S.mode==='room';$('tools').innerHTML=TOOLS().map(btn).join('');
+  if(f)document.querySelector(`[data-a="${f}"]`)?.focus();live();dirty=true}
+let lastCap='';
+function live(){$('w').value=S.W;$('wv').value=S.W.toFixed(2);const c=caption(),j=c.join('|');if(j!==lastCap){lastCap=j;$('cap').innerHTML=`<b>${c[0]}</b>${c[1]}`;dirty=true}}
+document.addEventListener('click',e=>{const b=e.target.closest('[data-a]');if(b&&!b.disabled)act(b.dataset.a)});
+$('w').addEventListener('input',e=>{S.W=+e.target.value;S.sweep=false;live();dirty=true});
+
+/* 桌面：轨道视角 + 四维拖动 + 抓球 */
+const orb={a:.5,e:.28,r:1.75},ptr=new Map(),ray=new T.Raycaster(),plane=new T.Plane(),tmp=new T.Vector3(),tmp2=new T.Vector3();let pinch=0,grab=false;
+const el=renderer.domElement;
+function aim(e){const b=el.getBoundingClientRect();ray.setFromCamera(new T.Vector2((e.clientX-b.left)/b.width*2-1,1-(e.clientY-b.top)/b.height*2),cam)}
+el.addEventListener('pointerdown',e=>{el.setPointerCapture(e.pointerId);ptr.set(e.pointerId,[e.clientX,e.clientY]);aim(e);
+  if(S.mode==='room'&&ball.visible&&ray.intersectObject(ball).length){grab=B.held=true;ball.getWorldPosition(tmp);plane.setFromNormalAndCoplanarPoint(cam.getWorldDirection(tmp2),tmp);ui()}});
+el.addEventListener('pointermove',e=>{const o=ptr.get(e.pointerId);if(!o)return;const dx=e.clientX-o[0],dy=e.clientY-o[1];ptr.set(e.pointerId,[e.clientX,e.clientY]);
+  if(ptr.size>1){const [p,q]=[...ptr.values()],d=Math.hypot(p[0]-q[0],p[1]-q[1]);if(pinch)orb.r=Math.max(.6,Math.min(5,orb.r*pinch/d));pinch=d;return}
+  if(grab){aim(e);if(ray.ray.intersectPlane(plane,tmp))B.p.copy(stage.worldToLocal(tmp)).clampScalar(-1.6,1.6);return}
+  if((e.shiftKey||S.drag4)&&S.mode!=='room'){rot(0,3,dx*.008);rot(1,3,-dy*.008)}else{orb.a-=dx*.007;orb.e=Math.max(-1.4,Math.min(1.4,orb.e+dy*.007))}});
+/* 松开鼠标后球仍跟随你的 w，这样桌面上可以先抓球再拖 w 滑块 */
+const up=e=>{ptr.delete(e.pointerId);pinch=0;grab=false};el.addEventListener('pointerup',up);el.addEventListener('pointercancel',up);
+el.addEventListener('wheel',e=>{e.preventDefault();orb.r=Math.max(.6,Math.min(5,orb.r*Math.exp(e.deltaY*.001)))},{passive:false});
+function size(){if(renderer.xr.isPresenting)return;const w=view.clientWidth,h=view.clientHeight;if(!w||!h)return;renderer.setSize(w,h);cam.aspect=w/h;cam.updateProjectionMatrix()}
+new ResizeObserver(size).observe(view);
+
+/* ---------- VR 内的悬浮面板 ---------- */
+const cv=document.createElement('canvas');cv.width=1000;cv.height=900;const cx=cv.getContext('2d'),tex=new T.CanvasTexture(cv);tex.colorSpace=T.SRGBColorSpace;tex.anisotropy=4;
+const panel=new T.Mesh(new T.PlaneGeometry(.6,.54),new T.MeshBasicMaterial({map:tex}));panel.position.set(-.72,1.2,-.78);panel.lookAt(0,1.45,0);panel.visible=false;scene.add(panel);
+let btns=[],hover='',dirty=true;const FONT='"Noto Sans SC","Noto Sans CJK SC","PingFang SC","Microsoft YaHei",sans-serif',BAR={x:120,y:236,w:760,h:50};
+function layout(){btns=[];const row=(y,list,h=70)=>{const w=(960-(list.length-1)*12)/list.length;list.forEach((b,i)=>btns.push({id:b[0],t:b[1],on:b[2],dis:b[3],x:20+i*(w+12),y,w,h}))};
+  row(310,MODES.map(([k,t])=>['mode:'+k,t,S.mode===k]));
+  row(392,[['shape:'+(S.shape-1),'‹ 上一个'],['shape:'+(S.shape+1),'下一个 ›']]);
+  if(S.mode!=='room')row(474,Object.keys(PL).map(k=>['spin:'+k,k,S.spin.has(k)]));
+  const t=TOOLS().filter(x=>x[0]!=='tog:drag4'&&x[0]!=='reset'&&x[0]!=='drop');if(t.length){row(556,t.slice(0,2));row(638,t.slice(2))}
+  row(800,[['tog:pass',S.pass?'背景：真实房间':'背景：纯空间',0,!ar],['reset','复位'],['exit','退出 VR']],76)}
+function wrap(t,x,y,w,lh){let l='';for(const c of t){if(cx.measureText(l+c).width>w){cx.fillText(l,x,y);y+=lh;l=c}else l+=c}cx.fillText(l,x,y)}
+function drawPanel(){layout();cx.fillStyle='#2a1a35';cx.fillRect(0,0,1000,900);cx.textAlign='left';cx.textBaseline='alphabetic';
+  const c=caption();cx.fillStyle='#f6ecdf';cx.font='700 42px '+FONT;cx.fillText(c[0],20,56);cx.fillStyle='#d4c5da';cx.font='27px '+FONT;wrap(c[1],20,102,960,37);
+  cx.fillStyle='#4a3358';cx.fillRect(BAR.x,BAR.y+18,BAR.w,14);const x=BAR.x+(S.W+1.1)/2.2*BAR.w;cx.fillStyle='#ffdc5e';cx.beginPath();cx.arc(x,BAR.y+25,20,0,7);cx.fill();
+  cx.font='700 30px '+FONT;cx.fillStyle='#ff6f52';cx.fillText('−w',50,BAR.y+36);cx.fillStyle='#35c9b6';cx.fillText('+w '+S.W.toFixed(2),BAR.x+BAR.w+4,BAR.y+36,112);
+  cx.textAlign='center';cx.textBaseline='middle';for(const b of btns){cx.globalAlpha=b.dis?.35:1;cx.fillStyle=b.on?'#f6ecdf':hover===b.id&&!b.dis?'#5c4170':'#3a2647';cx.beginPath();cx.roundRect(b.x,b.y,b.w,b.h,12);cx.fill();
+    cx.fillStyle=b.on?'#1c1024':'#f6ecdf';cx.font=(b.on?'700 ':'')+'30px '+FONT;cx.fillText(b.t,b.x+b.w/2,b.y+b.h/2)}cx.globalAlpha=1;
+  cx.fillStyle='#bfaec6';cx.font='24px '+FONT;cx.fillText('扳机拖动 = 四维旋转　侧握 = 抓取　右摇杆上下 = 沿 w 移动',500,758);tex.needsUpdate=true}
+
+/* ---------- 手柄 ---------- */
+let ar=false;const m4=new T.Matrix4(),q=new T.Quaternion();let two=null;
+const hands=[0,1].map(i=>{const c=renderer.xr.getController(i);scene.add(c);const u=c.userData;u.last=new T.Vector3();u.off=new T.Matrix4();u.bo=new T.Vector3();u.prev=[];
+  const line=new T.Mesh(new T.CylinderGeometry(.0015,.0015,1,6).rotateX(-Math.PI/2).translate(0,0,-.5),new T.MeshBasicMaterial({color:0xf6ecdf}));
+  const body=new T.Mesh(new T.CylinderGeometry(.012,.018,.1,16).rotateX(-Math.PI/2).translate(0,0,.05),new T.MeshBasicMaterial({color:0xbfaec6}));c.add(line,body);u.line=line;
+  c.addEventListener('connected',e=>{u.src=e.data;c.visible=true});c.addEventListener('disconnected',()=>{u.src=null;u.do=null;u.grip=false;c.visible=false});
+  const aimC=()=>{c.updateWorldMatrix(true,false);ray.ray.origin.setFromMatrixPosition(c.matrixWorld);ray.ray.direction.set(0,0,-1).transformDirection(c.matrixWorld)};u.aim=aimC;
+  const takeBall=()=>{if(S.mode!=='room'||!ball.visible)return false;aimC();const near=ball.getWorldPosition(tmp).distanceTo(ray.ray.origin)<.12;if(!near&&!ray.intersectObject(ball).length)return false;
+    u.bo.copy(c.worldToLocal(ball.getWorldPosition(tmp)));if(near)u.bo.set(0,0,-.03);u.do='ball';B.held=true;live();return true};
+  c.addEventListener('selectstart',()=>{aimC();const h=ray.intersectObject(panel)[0];
+    if(h){const X=h.uv.x*1000,Y=(1-h.uv.y)*900;if(Y>BAR.y-10&&Y<BAR.y+BAR.h+10){u.do='bar';S.sweep=false}else{const b=btns.find(b=>!b.dis&&X>=b.x&&X<=b.x+b.w&&Y>=b.y&&Y<=b.y+b.h);if(b)act(b.id)}return}
+    if(takeBall())return;if(S.mode!=='room'){u.do='r4';u.last.setFromMatrixPosition(c.matrixWorld)}});
+  const drop=k=>{if(u.do===k){u.do=null;if(k==='ball'){B.held=hands.some(h=>h.userData.do==='ball');live()}}};
+  c.addEventListener('selectend',()=>{drop('ball');drop('bar');drop('r4')});
+  c.addEventListener('squeezestart',()=>{if(takeBall())return;u.grip=true;regrip()});
+  c.addEventListener('squeezeend',()=>{drop('ball');if(u.grip){u.grip=false;regrip()}});return c});
+function regrip(){stage.updateMatrixWorld();const g=hands.filter(c=>c.userData.grip);two=null;for(const c of g){c.updateWorldMatrix(true,false);c.userData.off.copy(c.matrixWorld).invert().multiply(stage.matrixWorld)}
+  if(g.length===2)two={d:g[0].position.distanceTo(g[1].position),s:stage.scale.x}}
+function xrStep(dt){let hv='';const g=hands.filter(c=>c.userData.grip);
+  if(two&&g.length===2)stage.scale.setScalar(Math.max(.08,Math.min(3,two.s*g[0].position.distanceTo(g[1].position)/Math.max(two.d,.02))));
+  else if(g.length===1){m4.multiplyMatrices(g[0].matrixWorld,g[0].userData.off).decompose(stage.position,stage.quaternion,tmp)}
+  for(const c of hands){const u=c.userData;if(!u.src)continue;u.aim();const h=ray.intersectObject(panel)[0];u.line.scale.z=h?h.distance:1.2;
+    if(h){const X=h.uv.x*1000,Y=(1-h.uv.y)*900;const b=btns.find(b=>X>=b.x&&X<=b.x+b.w&&Y>=b.y&&Y<=b.y+b.h);if(b)hv=b.id;if(u.do==='bar'){S.W=clampW((X-BAR.x)/BAR.w*2.2-1.1);dirty=true}}
+    if(u.do==='r4'){tmp.setFromMatrixPosition(c.matrixWorld);tmp2.copy(tmp).sub(u.last).applyQuaternion(q.copy(stage.quaternion).invert());u.last.copy(tmp);rot(0,3,tmp2.x*5);rot(1,3,tmp2.y*5);rot(2,3,tmp2.z*5)}
+    if(u.do==='ball')B.p.copy(stage.worldToLocal(c.localToWorld(tmp.copy(u.bo))));
+    const gp=u.src.gamepad;if(gp){const z=v=>Math.abs(v||0)<.15?0:v,x=z(gp.axes[2]),y=z(gp.axes[3]);
+      if(u.src.handedness==='left'){if(S.mode!=='room'){rot(1,3,x*dt*1.5);rot(2,3,y*dt*1.5)}}
+      else{if(y){S.W=clampW(S.W-y*dt*.7);S.sweep=false;dirty=true}if(x&&S.mode!=='room')rot(0,3,x*dt*1.5)}
+      [4,5].forEach(b=>{const p=!!gp.buttons[b]?.pressed;if(p&&!u.prev[b]){if(b===5)act('shape:'+(S.shape+1));else{const i=MODES.findIndex(m=>m[0]===S.mode);act('mode:'+MODES[(i+1)%3][0])}}u.prev[b]=p})}}
+  if(hv!==hover){hover=hv;dirty=true}}
+
+/* ---------- 主循环 ---------- */
+let t0=0,tp=0;
+renderer.setAnimationLoop(t=>{const dt=Math.min(.05,(t-t0)/1000||0);t0=t;const xr=renderer.xr.isPresenting;
+  if(S.mode!=='room')for(const k of S.spin)rot(...PL[k],dt*.4);ortho();
+  if(S.sweep){S.W+=sweepDir*dt*.3;if(Math.abs(S.W)>1.05){sweepDir=-Math.sign(S.W);S.W=clampW(S.W)}dirty=true}
+  if(xr)xrStep(dt);else{cam.position.set(Math.sin(orb.a)*Math.cos(orb.e),Math.sin(orb.e),Math.cos(orb.a)*Math.cos(orb.e)).multiplyScalar(orb.r*Math.max(1,.85/cam.aspect)).add(stage.position);cam.lookAt(stage.position)}
+  const rm=S.mode==='room',sl=S.mode==='slice',s=SHAPES[S.shape];room.visible=rm;solid.visible=rim.visible=sl;wire.visible=!rm&&(!sl||S.ghost);dots.visible=!rm&&!sl&&!!geo.V;
+  if(rm)ballStep();if(sl)computeSlice();
+  for(const o of [wire,dots]){const u=o.material.uniforms;u.uR.value.set(...R);u.uD.value=s.d;u.uW.value=S.W;u.uP.value=sl?0:1;u.uRad.value=s.rad*(sl?.45:1);u.uA.value=sl?.3:1;
+    if(o.material.transparent!==sl){o.material.transparent=sl;o.material.depthWrite=!sl;o.material.needsUpdate=true}}
+  wire.material.uniforms.uHl.value=S.hl&&!sl?1:0;rim.material.uniforms.uRad.value=Math.min(.006,s.rad*.5);
+  sky.visible=!(xr&&ar&&S.pass);panel.visible=xr;
+  if(t-tp>90){tp=t;live();if(xr&&dirty){drawPanel();dirty=false}}
+  renderer.render(scene,cam)});
+
+/* ---------- 进入 VR ---------- */
+const vr=$('vr'),ok=m=>navigator.xr?.isSessionSupported(m).catch(()=>false)??Promise.resolve(false);
+Promise.all([ok('immersive-ar'),ok('immersive-vr')]).then(([a,v])=>{if(!a&&!v){vr.textContent=window.top!==window?'预览页不能进入 VR，请用 GitHub Pages 版':'未检测到 VR 头显（需在头显浏览器中以 https 打开）';return}
+  vr.disabled=false;vr.textContent='进入 VR';
+  vr.onclick=async()=>{vr.disabled=true;try{ar=a;const o={requiredFeatures:['local-floor']};let ss;try{ss=await navigator.xr.requestSession(a?'immersive-ar':'immersive-vr',o)}catch(e){if(!a||!v)throw e;ar=false;ss=await navigator.xr.requestSession('immersive-vr',o)}
+    act('reset');if(!calm)S.spin.add('XW');dirty=true;ss.addEventListener('end',()=>{vr.disabled=false;for(const c of hands){c.userData.grip=false;c.userData.do=null}two=null;B.held=false;setTimeout(size,50)});await renderer.xr.setSession(ss)}
+    catch(e){vr.disabled=false;vr.textContent='进入失败，点此重试（'+e.name+'）'}}});
+loadShape();size();ui();
+window.__4d={S,B,act,SHAPES,hands,stage,panel,get faces(){return faces},get geo(){return geo},btns:()=>btns,cv};
+</script>
+</body>
+</html>
